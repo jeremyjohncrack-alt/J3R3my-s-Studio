@@ -1,5 +1,6 @@
 package com.j3r3my.studio
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -70,6 +71,9 @@ fun Header() {
     val context = LocalContext.current
     var dialog by remember { mutableStateOf("") }
     var used by remember { mutableStateOf(0L) }
+    val prefs = remember { context.getSharedPreferences("lyrics", Context.MODE_PRIVATE) }
+    var lyrics by remember { mutableStateOf(prefs.getString("text", "") ?: "") }
+    var writing by remember { mutableStateOf(false) }
     fun measure() {
         used = context.filesDir.walk().filter { it.isFile }.sumOf { it.length() } / 1_000_000
     }
@@ -102,6 +106,16 @@ fun Header() {
             Icon(Icons.Default.Settings, "Settings", Modifier.size(30.dp), tint = Soft)
         }
     }
+    TextButton(onClick = { writing = !writing }) { Text(if (writing) "Hide lyrics" else "Lyrics") }
+    if (writing) OutlinedTextField(
+        value = lyrics,
+        onValueChange = {
+            lyrics = it
+            prefs.edit().putString("text", it).apply()
+        },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 220.dp),
+        placeholder = { Text("Write your lyrics here") }
+    )
     if (dialog == "tips") AlertDialog(
         onDismissRequest = { dialog = "" },
         title = { Text("How to get a clean vocal") },

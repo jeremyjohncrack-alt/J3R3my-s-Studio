@@ -50,7 +50,14 @@ class MainActivity : ComponentActivity() {
                             .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) { RecorderPanel(page) { page = it } }
+                    ) {
+                        if (page == "Studio") {
+                            Header()
+                            Editor()
+                        } else {
+                            RecorderPanel(page) { page = it }
+                        }
+                    }
                 }
             }
         }

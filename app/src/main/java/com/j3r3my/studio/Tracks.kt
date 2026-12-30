@@ -30,6 +30,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -126,12 +127,44 @@ private fun writeMix(out: OutputStream, vocal: Clip, beat: Clip?, vocalGain: Flo
     }
 }
 
+private fun save(file: File, clip: Clip) {
+    val temp = File(file.path + ".tmp")
+    temp.outputStream().use { writeMix(it, clip, null, 1f, 0f) }
+    check(temp.renameTo(file))
+}
+
+// The vocal clip edits from the tap menu. "at" is the playhead, in samples
+private fun change(action: String, x: ShortArray, rate: Int, at: Int): ShortArray {
+    val cut = at.coerceIn(0, x.size)
+    val step = rate / 10
+    val fade = min(rate, x.size)
+    return when (action) {
+        "Split: keep left" -> x.copyOf(max(cut, 1))
+        // Silence instead of removing, so the rest stays in time with the beat
+        "Split: keep right" -> x.copyOf().also { it.fill(0, 0, cut) }
+        "Shift later 0.1s" -> ShortArray(x.size + step).also { x.copyInto(it, step) }
+        "Shift earlier 0.1s" -> x.copyOfRange(min(step, x.size - 1), x.size)
+        "Fade in" -> ShortArray(x.size) { if (it < fade) (x[it] * (it.toFloat() / fade)).toInt().toShort() else x[it] }
+        "Fade out" -> ShortArray(x.size) {
+            val left = x.size - it
+            if (left < fade) (x[it] * (left.toFloat() / fade)).toInt().toShort() else x[it]
+        }
+        else -> {
+            val clean = Denoise.clean(FloatArray(x.size) { x[it] / 32768f })
+            ShortArray(x.size) { (clean[it].coerceIn(-1f, 1f) * 32767).toInt().toShort() }
+        }
+    }
+}
+
 @Composable
 fun Tracks(vocalFile: File) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val beatFile = remember { File(context.filesDir, "beat.track") }
     var beatStamp by remember { mutableStateOf(beatFile.lastModified()) }
+    var source by remember(vocalFile) { mutableStateOf(vocalFile) }
+    var edits by remember { mutableStateOf(0) }
+    var menu by remember { mutableStateOf(false) }
     var vocal by remember { mutableStateOf<Clip?>(null) }
     var beat by remember { mutableStateOf<Clip?>(null) }
     var message by remember { mutableStateOf("") }
@@ -142,6 +175,8 @@ fun Tracks(vocalFile: File) {
     var solo by remember { mutableStateOf(-1) }
     val players = remember { mutableMapOf<Int, MediaPlayer>() }
     val total = max(vocal?.millis ?: 0, beat?.millis ?: 0).coerceAtLeast(1)
+    val wav = File(vocalFile.parentFile, "${vocalFile.nameWithoutExtension}.wav")
+    val backup = File(wav.path + ".undo")
 
     fun gain(i: Int) = if (muted[i] || (solo >= 0 && solo != i)) 0f else volumes[i]
     fun applyGains() = players.forEach { (i, p) -> p.setVolume(gain(i), gain(i)) }
@@ -153,7 +188,7 @@ fun Tracks(vocalFile: File) {
     fun play() {
         pause()
         try {
-            listOf(vocalFile to vocal, beatFile to beat).forEachIndexed { i, (file, clip) ->
+            listOf(source to vocal, beatFile to beat).forEachIndexed { i, (file, clip) ->
                 if (clip != null && position < clip.millis) {
                     players[i] = MediaPlayer().apply {
                         setDataSource(file.absolutePath)
@@ -176,18 +211,41 @@ fun Tracks(vocalFile: File) {
         position = to
         if (resume) play()
     }
+    fun edit(action: String) {
+        val clip = vocal ?: return
+        pause()
+        val at = (position.toLong() * clip.rate / 1000).toInt()
+        vocal = null
+        message = "Editing\u2026"
+        scope.launch {
+            try {
+                withContext(Dispatchers.Default) {
+                    if (action == "Undo last edit") {
+                        check(backup.renameTo(wav))
+                    } else {
+                        save(backup, clip)
+                        save(wav, Clip(change(action, clip.samples, clip.rate, at), clip.rate))
+                    }
+                }
+                source = wav
+            } catch (e: Throwable) {
+                message = "Couldn't make that edit."
+            }
+            edits++
+        }
+    }
 
     DisposableEffect(Unit) { onDispose { pause() } }
-    LaunchedEffect(vocalFile.path, vocalFile.lastModified(), beatStamp) {
+    LaunchedEffect(source, edits, beatStamp) {
         pause()
         position = 0
         message = "Loading tracks\u2026"
         vocal = null
         beat = null
         try {
-            vocal = withContext(Dispatchers.Default) { decode(vocalFile) }
+            vocal = withContext(Dispatchers.Default) { decode(source) }
             if (beatFile.exists()) beat = withContext(Dispatchers.Default) { decode(beatFile) }
-            message = ""
+            message = "Tap the vocal track to edit it."
         } catch (e: Exception) {
             message = "Couldn't load a track. Try a shorter audio file."
         }
@@ -249,7 +307,7 @@ fun Tracks(vocalFile: File) {
         Button(enabled = vocal != null, onClick = { export.launch("J3R3MY song.wav") }) { Text("Export song") }
     }
     listOf("Vocals" to vocal, "Beats" to beat).forEachIndexed { i, (name, clip) ->
-        Row(Modifier.fillMaxWidth().height(116.dp).clip(RoundedCornerShape(10.dp)).background(Panel)) {
+        Row(Modifier.fillMaxWidth().height(132.dp).clip(RoundedCornerShape(10.dp)).background(Panel)) {
             Column(Modifier.width(112.dp).padding(6.dp)) {
                 Text(name, color = Color.White)
                 Slider(volumes[i], { v ->
@@ -272,18 +330,29 @@ fun Tracks(vocalFile: File) {
                 }
             }
             val peaks = remember(clip) {
-                if (clip == null) emptyList() else List(160) { b ->
-                    var top = 0
-                    val from = (clip.samples.size.toLong() * b / 160).toInt()
-                    val to = (clip.samples.size.toLong() * (b + 1) / 160).toInt()
-                    for (s in from until to) top = max(top, abs(clip.samples[s].toInt()))
-                    top / 32768f
+                if (clip == null) emptyList() else {
+                    val raw = List(160) { b ->
+                        var top = 0
+                        val from = (clip.samples.size.toLong() * b / 160).toInt()
+                        val to = (clip.samples.size.toLong() * (b + 1) / 160).toInt()
+                        for (s in from until to) top = max(top, abs(clip.samples[s].toInt()))
+                        top
+                    }
+                    // Scale to the loudest part so quiet vocals still show
+                    val loudest = max(raw.maxOrNull() ?: 1, 1)
+                    raw.map { it.toFloat() / loudest }
                 }
             }
             Box(Modifier.weight(1f).fillMaxHeight()
                 .background(if (i == 0) Color(0xFF3A3A40) else Color(0xFF2C2C31))
                 .pointerInput(total) {
-                    detectTapGestures { seek((it.x / size.width * total).toInt()) }
+                    detectTapGestures {
+                        seek((it.x / size.width * total).toInt())
+                        if (i == 0) {
+                            pause()
+                            menu = true
+                        }
+                    }
                 }) {
                 Canvas(Modifier.fillMaxSize()) {
                     val width = size.width * (clip?.millis ?: 0) / total
@@ -295,6 +364,20 @@ fun Tracks(vocalFile: File) {
                     }
                     val head = size.width * position / total
                     drawLine(Color.White, Offset(head, 0f), Offset(head, size.height), 2.dp.toPx())
+                }
+                if (i == 0) DropdownMenu(expanded = menu && vocal != null, onDismissRequest = { menu = false }) {
+                    listOf(
+                        "Split: keep left", "Split: keep right", "Shift earlier 0.1s", "Shift later 0.1s",
+                        "Fade in", "Fade out", "Denoise voice", "Undo last edit"
+                    ).forEach { action ->
+                        DropdownMenuItem(
+                            text = { Text(action) },
+                            enabled = action != "Undo last edit" || backup.exists(),
+                            onClick = {
+                                menu = false
+                                edit(action)
+                            })
+                    }
                 }
                 if (i == 1 && !beatFile.exists()) {
                     TextButton(onClick = { picker.launch(arrayOf("audio/*")) },

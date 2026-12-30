@@ -31,7 +31,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.sin
@@ -149,27 +152,51 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
     var withBeat by remember { mutableStateOf(true) }
     var pitch by remember { mutableStateOf(1f) }
     var hasBeat by remember { mutableStateOf(false) }
+    var autoTune by remember { mutableStateOf(true) }
+    var reverbOn by remember { mutableStateOf(Dsp.reverb > 0f) }
+    var echoOn by remember { mutableStateOf(Dsp.echo > 0f) }
+    var tuning by remember { mutableStateOf(false) }
+    var tuned by remember { mutableStateOf<File?>(null) }
+    var version by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
 
+    fun tune(take: File) {
+        val out = File(take.parentFile, "${take.nameWithoutExtension}.wav")
+        tuning = true
+        tuned = null
+        message = ""
+        scope.launch {
+            try {
+                withContext(Dispatchers.Default) { makeStudioVersion(take, out) }
+                tuned = out
+                version++
+            } catch (e: Throwable) {
+                message = "Couldn't tune that take. Try a shorter one."
+            }
+            tuning = false
+        }
+    }
     fun start() {
         millis = 0L
         paused = false
+        tuned = null
         recording = audio.start()
         message = if (recording) "" else "Couldn't start the mic. Close other audio apps and try again."
     }
     fun begin() {
-        if (countIn) {
-            audio.stopPlayback()
-            count = 3
-        } else {
-            start()
-        }
+        audio.stopPlayback()
+        if (countIn) count = 3 else start()
     }
     fun stop() {
         count = 0
+        val wasRecording = recording
+        val before = takes
         audio.stop()
         recording = false
         paused = false
         takes = audio.takes()
+        val new = takes.firstOrNull { it !in before }
+        if (wasRecording && autoTune && new != null) tune(new)
     }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -217,7 +244,7 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
     }
 
     Header()
-    if (page == "Home" || page == "Studio") {
+    if (page == "Home") {
         Hero()
         Canvas(Modifier.fillMaxWidth().height(70.dp).clip(RoundedCornerShape(14.dp)).background(Panel)) {
             val step = size.width / (levels.size + 1)
@@ -232,8 +259,8 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            SideToggle("Auto-Tune", Icons.Default.GraphicEq, Modifier.weight(1f)) {
-                message = "Live tuning isn't built yet. Use Studio sound in My Recordings."
+            SideToggle("Auto-Tune", Icons.Default.GraphicEq, autoTune, Modifier.weight(1f)) {
+                autoTune = !autoTune
             }
             FilledIconButton(
                 onClick = {
@@ -242,12 +269,13 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
                         PackageManager.PERMISSION_GRANTED) begin()
                     else permission.launch(Manifest.permission.RECORD_AUDIO)
                 },
+                enabled = !tuning,
                 modifier = Modifier.size(88.dp).border(4.dp, Soft, CircleShape)
             ) {
                 Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic,
                     if (recording) "Stop" else "Record", Modifier.size(42.dp))
             }
-            SideToggle("Monitor", Icons.Default.Headphones, Modifier.weight(1f)) {
+            SideToggle("Monitor", Icons.Default.Headphones, false, Modifier.weight(1f)) {
                 message = "Live monitoring isn't built yet."
             }
         }
@@ -255,11 +283,17 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
             recording -> "%s %d:%02d".format(
                 if (paused) "Paused" else "Recording", millis / 60000, millis / 1000 % 60)
             count > 0 -> "Starting in $count\u2026 tap to cancel"
+            tuning -> "Tuning your take\u2026"
             else -> "Tap to Record"
         }
         Text(status, color = Color.White, fontSize = 13.sp)
         if (recording) OutlinedButton(onClick = { paused = !paused; audio.pause(paused) }) {
             Text(if (paused) "Resume" else "Pause")
+        }
+        tuned?.let { file ->
+            Button(onClick = {
+                message = if (audio.play(file, 1f, hasBeat)) "" else "Couldn't play the tuned take."
+            }) { Text("Play tuned take") }
         }
         if (message.isNotEmpty()) Text(message, color = Soft, fontSize = 12.sp)
 
@@ -268,17 +302,26 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
                 Icon(Icons.Default.AutoFixHigh, null, tint = Soft)
                 Text("  Voice Effects", Modifier.weight(1f), color = Color.White)
                 Text("See All >", color = Accent, fontSize = 12.sp,
-                    modifier = Modifier.clickable { go("My Recordings") })
+                    modifier = Modifier.clickable { go("Studio") })
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Tile("Auto-Tune", Icons.Default.GraphicEq, autoTune, Modifier.weight(1f)) {
+                    autoTune = !autoTune
+                }
+                Tile("Reverb", Icons.Default.ViewInAr, reverbOn, Modifier.weight(1f)) {
+                    reverbOn = !reverbOn
+                    Dsp.reverb = if (reverbOn) 0.05f else 0f
+                }
+                Tile("Echo", Icons.Default.Sensors, echoOn, Modifier.weight(1f)) {
+                    echoOn = !echoOn
+                    Dsp.echo = if (echoOn) 0.25f else 0f
+                }
                 listOf(
-                    "Auto-Tune" to Icons.Default.GraphicEq, "Reverb" to Icons.Default.ViewInAr,
-                    "Echo" to Icons.Default.Sensors, "EQ" to Icons.Default.Tune,
-                    "Compress" to Icons.Default.Equalizer, "Denoise" to Icons.Default.Grain
+                    "EQ" to Icons.Default.Tune, "Compress" to Icons.Default.Equalizer,
+                    "Denoise" to Icons.Default.Grain
                 ).forEach { (name, icon) ->
-                    Tile(name, icon, name == "Auto-Tune", Modifier.weight(1f)) {
-                        message = if (name == "Echo") "Echo isn't built yet."
-                        else "$name is part of Studio sound in My Recordings."
+                    Tile(name, icon, true, Modifier.weight(1f)) {
+                        message = "$name is always on in the tuned version."
                     }
                 }
             }
@@ -317,7 +360,7 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
         if (message.isNotEmpty()) Text(message, color = Soft)
         if (takes.isEmpty()) Text("No recordings yet.", color = Accent)
         takes.forEach { take ->
-            key(take.path) {
+            key(take.path, version) {
                 TakeRow(take, !recording && count == 0,
                     play = { message = if (audio.play(take, pitch, withBeat)) "" else "Couldn't play that take." },
                     changed = { takes = audio.takes() },
@@ -331,13 +374,13 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
 }
 
 @Composable
-private fun SideToggle(label: String, icon: ImageVector, modifier: Modifier, tap: () -> Unit) {
+private fun SideToggle(label: String, icon: ImageVector, on: Boolean, modifier: Modifier, tap: () -> Unit) {
     Column(modifier.clip(RoundedCornerShape(14.dp)).background(Panel).clickable(onClick = tap).padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, Modifier.size(18.dp), tint = Soft)
             Text(" $label", color = Color.White, fontSize = 12.sp, maxLines = 1)
         }
-        Switch(checked = false, onCheckedChange = { tap() })
+        Switch(checked = on, onCheckedChange = { tap() })
     }
 }

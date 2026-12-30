@@ -1,11 +1,11 @@
 package com.j3r3my.studio
 
-import android.media.MediaPlayer
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -28,28 +28,10 @@ fun Editor() {
     var minor by remember { mutableStateOf(Dsp.minor) }
     var reverb by remember { mutableStateOf(Dsp.reverb) }
     var echo by remember { mutableStateOf(Dsp.echo) }
+    var useTuned by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
-    var player by remember { mutableStateOf<MediaPlayer?>(null) }
     val scope = rememberCoroutineScope()
-
-    fun stop() {
-        player?.release()
-        player = null
-    }
-    fun play(file: File) {
-        stop()
-        try {
-            player = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
-                prepare()
-                start()
-            }
-        } catch (e: Exception) {
-            message = "Couldn't play that file."
-        }
-    }
-    DisposableEffect(Unit) { onDispose { stop() } }
 
     val current = take
     if (current == null) {
@@ -57,12 +39,22 @@ fun Editor() {
         return
     }
 
-    Text("Choose a take", color = Color.White)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         takes.forEachIndexed { i, file ->
             val label = if (file.name.startsWith("take_")) "Take ${takes.size - i}" else file.nameWithoutExtension
-            FilterChip(file == current, { stop(); take = file; message = "" }, { Text(label) }, enabled = !busy)
+            FilterChip(file == current, { take = file; message = "" }, { Text(label) }, enabled = !busy)
         }
+    }
+
+    val edited = File(current.parentFile, "${current.nameWithoutExtension}.wav")
+    if (busy) {
+        Text("Processing your vocal\u2026", color = Soft)
+    } else {
+        key(current.path) { Tracks(if (useTuned && edited.exists()) edited else current) }
+    }
+    if (edited.exists()) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Use tuned vocal  ", color = Color.White)
+        Switch(useTuned, { useTuned = it })
     }
 
     Text("Auto-Tune strength: ${(strength * 100).toInt()}%", color = Color.White)
@@ -83,9 +75,7 @@ fun Editor() {
     Text("Echo", color = Color.White)
     Slider(echo, { echo = it }, valueRange = 0f..0.5f)
 
-    val edited = File(current.parentFile, "${current.nameWithoutExtension}.wav")
     Button(enabled = !busy, onClick = {
-        stop()
         busy = true
         message = ""
         Dsp.strength = strength
@@ -96,19 +86,12 @@ fun Editor() {
         scope.launch {
             try {
                 withContext(Dispatchers.Default) { makeStudioVersion(current, edited) }
-                play(edited)
-                message = "Done. Export it from My Recordings."
+                useTuned = true
             } catch (e: Throwable) {
                 message = "Couldn't process that take. Try a shorter one."
             }
             busy = false
         }
-    }) { Text(if (busy) "Processing\u2026" else "Apply and play") }
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(enabled = !busy, onClick = { play(current) }) { Text("Original") }
-        OutlinedButton(enabled = !busy && edited.exists(), onClick = { play(edited) }) { Text("Edited") }
-        TextButton(onClick = { stop() }) { Text("Stop") }
-    }
+    }) { Text("Apply Auto-Tune") }
     if (message.isNotEmpty()) Text(message, color = Soft)
 }

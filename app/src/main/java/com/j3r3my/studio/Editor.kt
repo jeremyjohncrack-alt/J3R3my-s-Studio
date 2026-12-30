@@ -24,6 +24,13 @@ private val processing = Mutex()
 
 @Composable
 fun Editor() {
+    // Opening a project rebuilds the editor with its files
+    var opened by remember { mutableStateOf(0) }
+    key(opened) { EditorContent { opened++ } }
+}
+
+@Composable
+private fun EditorContent(reload: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("takes", Context.MODE_PRIVATE) }
     val takes = remember {
@@ -34,6 +41,7 @@ fun Editor() {
     val current = take
     if (current == null) {
         Text("Record something on Home, then edit it here.", color = Color.White)
+        Projects(null, true, reload)
         return
     }
 
@@ -60,7 +68,7 @@ fun Editor() {
         try {
             processing.withLock {
                 withContext(Dispatchers.Default) {
-                    // Keep the previous version for "Undo last edit"
+                    // Keep the previous version for "Undo"
                     if (edited.exists()) edited.copyTo(File(edited.path + ".undo"), overwrite = true)
                     Dsp.strength = strength
                     Dsp.key = key
@@ -82,6 +90,7 @@ fun Editor() {
         }
     }
 
+    Projects(current, !busy, reload)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         takes.forEachIndexed { i, file ->
             val label = if (file.name.startsWith("take_")) "Take ${takes.size - i}" else file.nameWithoutExtension

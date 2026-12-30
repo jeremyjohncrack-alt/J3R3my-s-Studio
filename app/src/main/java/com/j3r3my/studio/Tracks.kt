@@ -1,9 +1,11 @@
 package com.j3r3my.studio
 
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaPlayer
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -98,13 +100,15 @@ private fun decode(file: File): Clip {
     return Clip(samples.copyOf(count), rate)
 }
 
-// Mixes both tracks into one WAV file
-private fun writeMix(out: OutputStream, vocal: Clip, beat: Clip?, vocalGain: Float, beatGain: Float) {
+// Mixes both tracks into one WAV file. shift moves the voice, in milliseconds
+private fun writeMix(out: OutputStream, vocal: Clip, beat: Clip?, vocalGain: Float, beatGain: Float, shift: Int = 0) {
     val rate = vocal.rate
+    val moved = (shift.toLong() * rate / 1000).toInt()
     val beatLength = if (beat == null) 0 else (beat.samples.size.toLong() * rate / beat.rate).toInt()
-    val length = max(vocal.samples.size, beatLength)
+    val length = max(vocal.samples.size + moved, beatLength)
     fun sample(i: Int): Float {
-        var v = if (i < vocal.samples.size) vocal.samples[i] * vocalGain else 0f
+        val at = i - moved
+        var v = if (at >= 0 && at < vocal.samples.size) vocal.samples[at] * vocalGain else 0f
         if (beat != null && i < beatLength) {
             v += beat.samples[(i.toLong() * beat.rate / rate).toInt()] * beatGain
         }
@@ -136,14 +140,11 @@ private fun save(file: File, clip: Clip) {
 // The vocal clip edits from the tap menu. "at" is the playhead, in samples
 private fun change(action: String, x: ShortArray, rate: Int, at: Int): ShortArray {
     val cut = at.coerceIn(0, x.size)
-    val step = rate / 10
     val fade = min(rate, x.size)
     return when (action) {
         "Split: keep left" -> x.copyOf(max(cut, 1))
         // Silence instead of removing, so the rest stays in time with the beat
         "Split: keep right" -> x.copyOf().also { it.fill(0, 0, cut) }
-        "Shift later 0.1s" -> ShortArray(x.size + step).also { x.copyInto(it, step) }
-        "Shift earlier 0.1s" -> x.copyOfRange(min(step, x.size - 1), x.size)
         "Fade in" -> ShortArray(x.size) { if (it < fade) (x[it] * (it.toFloat() / fade)).toInt().toShort() else x[it] }
         "Fade out" -> ShortArray(x.size) {
             val left = x.size - it
@@ -160,6 +161,7 @@ private fun change(action: String, x: ShortArray, rate: Int, at: Int): ShortArra
 fun Tracks(vocalFile: File) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("tracks", Context.MODE_PRIVATE) }
     val beatFile = remember { File(context.filesDir, "beat.track") }
     var beatStamp by remember { mutableStateOf(beatFile.lastModified()) }
     var source by remember(vocalFile) { mutableStateOf(vocalFile) }
@@ -170,35 +172,47 @@ fun Tracks(vocalFile: File) {
     var message by remember { mutableStateOf("") }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableStateOf(0) }
-    var volumes by remember { mutableStateOf(listOf(1f, 0.6f)) }
-    var muted by remember { mutableStateOf(listOf(false, false)) }
-    var solo by remember { mutableStateOf(-1) }
+    // Volumes, mute, solo and alignment are remembered
+    val offsetKey = "offset_${vocalFile.nameWithoutExtension}"
+    var offset by remember { mutableStateOf(prefs.getInt(offsetKey, 0)) }
+    var volumes by remember { mutableStateOf(listOf(prefs.getFloat("v0", 1f), prefs.getFloat("v1", 0.6f))) }
+    var muted by remember { mutableStateOf(listOf(prefs.getBoolean("m0", false), prefs.getBoolean("m1", false))) }
+    var solo by remember { mutableStateOf(prefs.getInt("solo", -1)) }
     val players = remember { mutableMapOf<Int, MediaPlayer>() }
-    val total = max(vocal?.millis ?: 0, beat?.millis ?: 0).coerceAtLeast(1)
+    val waiting = remember { mutableSetOf<Int>() }
+    val total = max((vocal?.millis ?: 0) + offset, beat?.millis ?: 0).coerceAtLeast(1)
     val wav = File(vocalFile.parentFile, "${vocalFile.nameWithoutExtension}.wav")
     val backup = File(wav.path + ".undo")
+    val redo = File(wav.path + ".redo")
 
     fun gain(i: Int) = if (muted[i] || (solo >= 0 && solo != i)) 0f else volumes[i]
-    fun applyGains() = players.forEach { (i, p) -> p.setVolume(gain(i), gain(i)) }
+    fun applyGains() {
+        players.forEach { (i, p) -> p.setVolume(gain(i), gain(i)) }
+        prefs.edit().putFloat("v0", volumes[0]).putFloat("v1", volumes[1])
+            .putBoolean("m0", muted[0]).putBoolean("m1", muted[1]).putInt("solo", solo).apply()
+    }
     fun pause() {
         players.values.forEach { it.release() }
         players.clear()
+        waiting.clear()
         playing = false
     }
     fun play() {
         pause()
         try {
             listOf(source to vocal, beatFile to beat).forEachIndexed { i, (file, clip) ->
-                if (clip != null && position < clip.millis) {
+                val local = if (i == 0) position - offset else position
+                if (clip != null && local < clip.millis) {
                     players[i] = MediaPlayer().apply {
                         setDataSource(file.absolutePath)
                         prepare()
-                        seekTo(position)
+                        seekTo(max(local, 0))
                     }
+                    if (local < 0) waiting.add(i)
                 }
             }
             applyGains()
-            players.values.forEach { it.start() }
+            players.forEach { (i, p) -> if (i !in waiting) p.start() }
             playing = players.isNotEmpty()
         } catch (e: Exception) {
             pause()
@@ -214,17 +228,26 @@ fun Tracks(vocalFile: File) {
     fun edit(action: String) {
         val clip = vocal ?: return
         pause()
-        val at = (position.toLong() * clip.rate / 1000).toInt()
+        val at = ((position - offset).toLong() * clip.rate / 1000).toInt()
         vocal = null
         message = "Editing\u2026"
         scope.launch {
             try {
                 withContext(Dispatchers.Default) {
-                    if (action == "Undo last edit") {
-                        check(backup.renameTo(wav))
-                    } else {
-                        save(backup, clip)
-                        save(wav, Clip(change(action, clip.samples, clip.rate, at), clip.rate))
+                    when (action) {
+                        "Undo" -> {
+                            save(redo, clip)
+                            check(backup.renameTo(wav))
+                        }
+                        "Redo" -> {
+                            save(backup, clip)
+                            check(redo.renameTo(wav))
+                        }
+                        else -> {
+                            save(backup, clip)
+                            save(wav, Clip(change(action, clip.samples, clip.rate, at), clip.rate))
+                            redo.delete()
+                        }
                     }
                 }
                 source = wav
@@ -251,15 +274,19 @@ fun Tracks(vocalFile: File) {
         }
     }
     LaunchedEffect(playing) {
+        val from = position
+        val started = SystemClock.elapsedRealtime()
         while (playing) {
-            val active = players.values.filter { it.isPlaying }
-            if (active.isEmpty()) {
+            position = from + (SystemClock.elapsedRealtime() - started).toInt()
+            if (0 in waiting && position >= offset) {
+                waiting.remove(0)
+                players[0]?.start()
+            }
+            if (position >= total) {
                 pause()
                 position = 0
-            } else {
-                position = active.maxOf { it.currentPosition }
             }
-            delay(50)
+            delay(10)
         }
     }
 
@@ -286,7 +313,7 @@ fun Tracks(vocalFile: File) {
             message = try {
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)!!.use {
-                        writeMix(it, voice, beat, gain(0), gain(1))
+                        writeMix(it, voice, beat, gain(0), gain(1), offset)
                     }
                 }
                 "Song exported."
@@ -356,8 +383,9 @@ fun Tracks(vocalFile: File) {
                 }) {
                 Canvas(Modifier.fillMaxSize()) {
                     val width = size.width * (clip?.millis ?: 0) / total
+                    val left = if (i == 0) size.width * offset / total else 0f
                     peaks.forEachIndexed { b, peak ->
-                        val x = width * b / peaks.size
+                        val x = left + width * b / peaks.size
                         val h = max(size.height * peak * 0.9f, 1f)
                         drawLine(if (i == 0) Soft else Accent, Offset(x, (size.height - h) / 2),
                             Offset(x, (size.height + h) / 2), width / peaks.size * 0.8f)
@@ -367,12 +395,16 @@ fun Tracks(vocalFile: File) {
                 }
                 if (i == 0) DropdownMenu(expanded = menu && vocal != null, onDismissRequest = { menu = false }) {
                     listOf(
-                        "Split: keep left", "Split: keep right", "Shift earlier 0.1s", "Shift later 0.1s",
-                        "Fade in", "Fade out", "Denoise voice", "Undo last edit"
+                        "Split: keep left", "Split: keep right", "Fade in", "Fade out",
+                        "Denoise voice", "Undo", "Redo"
                     ).forEach { action ->
                         DropdownMenuItem(
                             text = { Text(action) },
-                            enabled = action != "Undo last edit" || backup.exists(),
+                            enabled = when (action) {
+                                "Undo" -> backup.exists()
+                                "Redo" -> redo.exists()
+                                else -> true
+                            },
                             onClick = {
                                 menu = false
                                 edit(action)
@@ -386,6 +418,13 @@ fun Tracks(vocalFile: File) {
             }
         }
     }
+    Text("Voice timing: ${if (offset > 0) "+" else ""}$offset ms", color = Color.White)
+    Slider(offset.toFloat(), { value ->
+        pause()
+        offset = (value / 10).toInt() * 10
+        prefs.edit().putInt(offsetKey, offset).apply()
+    }, valueRange = -500f..500f)
+    Text("Slide left if your voice sounds late.", color = Accent, fontSize = 12.sp)
     if (beatFile.exists()) OutlinedButton(onClick = { pause(); picker.launch(arrayOf("audio/*")) }) {
         Text("Change beat")
     }

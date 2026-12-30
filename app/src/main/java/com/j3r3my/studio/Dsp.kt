@@ -91,25 +91,65 @@ object Dsp {
             .minByOrNull { abs(it - note) } ?: base
     }
 
+    // Pitch of each block, with one-off jumps and dropouts smoothed away
+    private fun track(x: FloatArray, sr: Int): IntArray {
+        val raw = IntArray(x.size / 512 + 1) { period(x, max(0, it * 512 - 512), sr) }
+        return IntArray(raw.size) { i ->
+            val near = (i - 2..i + 2).mapNotNull { raw.getOrNull(it) }.filter { it > 0 }.sorted()
+            if (near.size < 3) 0 else near[near.size / 2]
+        }
+    }
+
+    // Where the next cycle starts: the spot that looks most like the current one
+    private fun nextMark(x: FloatArray, m: Int, p: Int): Int {
+        var best = m + p
+        var score = -2f
+        for (lag in p * 4 / 5..p * 6 / 5) {
+            var ab = 0f
+            var aa = 0f
+            var bb = 0f
+            for (i in -p / 2 until p / 2) {
+                val a = x.getOrElse(m + i) { 0f }
+                val b = x.getOrElse(m + lag + i) { 0f }
+                ab += a * b
+                aa += a * a
+                bb += b * b
+            }
+            val s = ab / (sqrt(aa * bb) + 1e-9f)
+            if (s > score) {
+                score = s
+                best = m + lag
+            }
+        }
+        return best
+    }
+
     // Pitch-synchronous overlap-add
     fun tune(x: FloatArray, sr: Int): FloatArray {
-        val hop = 512
-        val periods = IntArray(x.size / hop + 1) { period(x, it * hop, sr) }
+        val periods = track(x, sr)
+        // How far to move each block, gliding so note changes don't snap
+        val shift = DoubleArray(periods.size)
+        var held = -1
+        var glide = 0.0
+        for (i in periods.indices) {
+            if (periods[i] == 0) {
+                held = -1
+                glide = 0.0
+                continue
+            }
+            // MIDI note numbers: 69 = A, multiples of 12 = C
+            val note = 69 + 12 * log2(sr.toDouble() / periods[i] / 440)
+            // Stay on a note until the voice has clearly left it
+            if (held < 0 || abs(note - held) > 0.65) held = target(note)
+            glide += ((held - note) * strength - glide) * 0.45
+            shift[i] = glide
+        }
         val marks = ArrayList<Int>()
         var m = 0
         while (m < x.size) {
             marks.add(m)
-            val p = periods[m / hop]
-            if (p == 0) {
-                m += 256
-            } else {
-                // Line the next mark up with the loudest point of the cycle
-                var next = m + p
-                for (i in m + p * 4 / 5..m + p * 6 / 5) {
-                    if (i < x.size && next < x.size && x[i] > x[next]) next = i
-                }
-                m = next
-            }
+            val p = periods[m / 512]
+            m = if (p == 0) m + 256 else nextMark(x, m, p)
         }
         val out = FloatArray(x.size)
         val weight = FloatArray(x.size)
@@ -117,15 +157,10 @@ object Dsp {
         var k = 0
         while (s < x.size) {
             while (k + 1 < marks.size && abs(marks[k + 1] - s) <= abs(marks[k] - s)) k++
-            val p = periods[min(s.toInt() / hop, periods.lastIndex)]
-            var half = 256
-            var step = 256.0
-            if (p > 0) {
-                // MIDI note numbers: 69 = A, multiples of 12 = C
-                val note = 69 + 12 * log2(sr.toDouble() / p / 440)
-                half = p
-                step = p / 2.0.pow((target(note) - note) * strength / 12)
-            }
+            val f = min(s.toInt() / 512, periods.lastIndex)
+            val p = periods[f]
+            val half = if (p > 0) p else 256
+            val step = if (p > 0) p / 2.0.pow(shift[f] / 12) else 256.0
             for (j in -half until half) {
                 val from = marks[k] + j
                 val to = s.toInt() + j
@@ -137,7 +172,10 @@ object Dsp {
             }
             s += step
         }
-        for (i in out.indices) if (weight[i] > 0.001f) out[i] /= weight[i]
+        // Fill any thin spot with the original, so there are no holes that click
+        for (i in out.indices) {
+            out[i] = if (weight[i] >= 0.3f) out[i] / weight[i] else out[i] + x[i] * (1f - weight[i])
+        }
         return out
     }
 

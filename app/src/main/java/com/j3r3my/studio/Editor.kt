@@ -57,6 +57,20 @@ fun Editor() {
         Switch(useTuned, { useTuned = it })
     }
 
+    Text("Vocal presets", color = Color.White)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(
+            "Natural" to Triple(0.35f, 0.03f, 0f), "Hard tune" to Triple(1f, 0.05f, 0f),
+            "Big hall" to Triple(0.7f, 0.12f, 0.2f), "Dry" to Triple(0f, 0f, 0f)
+        ).forEach { (name, preset) ->
+            FilterChip(Triple(strength, reverb, echo) == preset, {
+                strength = preset.first
+                reverb = preset.second
+                echo = preset.third
+            }, { Text(name) })
+        }
+    }
+
     Text("Auto-Tune strength: ${(strength * 100).toInt()}%", color = Color.White)
     Slider(strength, { strength = it })
     Text("Song key", color = Color.White)
@@ -92,6 +106,6 @@ fun Editor() {
             }
             busy = false
         }
-    }) { Text("Apply Auto-Tune") }
+    }) { Text("Apply to vocal") }
     if (message.isNotEmpty()) Text(message, color = Soft)
 }

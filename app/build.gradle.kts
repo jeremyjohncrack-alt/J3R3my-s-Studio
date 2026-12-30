@@ -1,8 +1,17 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Same test key on every build, so updates install over the old app.
+// For testing only: use a new private key before publishing.
+val testKey = layout.buildDirectory.file("test.p12").get().asFile
+testKey.parentFile.mkdirs()
+testKey.writeBytes(Base64.getMimeDecoder().decode(rootProject.file("debug.keystore.b64").readText()))
+
 android {
     namespace = "com.j3r3my.studio"
     compileSdk = 35
@@ -10,8 +19,17 @@ android {
         applicationId = "com.j3r3my.studio"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
+    }
+    signingConfigs {
+        getByName("debug") {
+            storeFile = testKey
+            storeType = "pkcs12"
+            storePassword = "android"
+            keyAlias = "test"
+            keyPassword = "android"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

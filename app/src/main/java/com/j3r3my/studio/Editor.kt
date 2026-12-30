@@ -113,6 +113,11 @@ private fun EditorContent(reload: () -> Unit) {
         Text("Use tuned vocal  ", color = Color.White)
         Switch(useTuned, { useTuned = it })
     }
+    if (edited.exists() && !busy) {
+        key(current.path) { Layers(edited) { useTuned = true; version++ } }
+    } else if (!busy) {
+        Text("Pick a vocal preset first to add layers.", color = Soft)
+    }
 
     Text("Vocal presets", color = Color.White)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

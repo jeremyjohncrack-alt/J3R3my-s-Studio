@@ -25,12 +25,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.sin
 
 private class Audio(private val context: Context) {
     private var recorder: MediaRecorder? = null
@@ -130,12 +134,12 @@ private class Audio(private val context: Context) {
 }
 
 @Composable
-fun RecorderPanel() {
+fun RecorderPanel(page: String, go: (String) -> Unit) {
     val context = LocalContext.current
     val audio = remember { Audio(context.applicationContext) }
     var recording by remember { mutableStateOf(false) }
     var takes by remember { mutableStateOf(audio.takes()) }
-    var levels by remember { mutableStateOf(List(64) { 0f }) }
+    var levels by remember { mutableStateOf(List(72) { 0f }) }
     var message by remember { mutableStateOf("") }
     var paused by remember { mutableStateOf(false) }
     var millis by remember { mutableStateOf(0L) }
@@ -175,12 +179,11 @@ fun RecorderPanel() {
             message = "Allow microphone access in your phone's Settings to record."
         }
     }
-
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             hasBeat = audio.loadBeat(uri)
             audio.beatVolume(volume)
-            message = if (hasBeat) "" else "Couldn't open that audio file."
+            message = if (hasBeat) "Beat loaded. Wear headphones." else "Couldn't open that audio file."
         }
     }
 
@@ -191,7 +194,6 @@ fun RecorderPanel() {
             millis += 60
         }
     }
-
     LaunchedEffect(count) {
         if (count > 0) {
             delay(1000)
@@ -199,8 +201,6 @@ fun RecorderPanel() {
             count--
         }
     }
-
-    // Save the take if the app goes to the background
     DisposableEffect(Unit) {
         val lifecycle = (context as ComponentActivity).lifecycle
         val observer = LifecycleEventObserver { _, event ->
@@ -216,70 +216,106 @@ fun RecorderPanel() {
         }
     }
 
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Canvas(Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF12101A))) {
+    Header()
+    if (page == "Home" || page == "Studio") {
+        Hero()
+        Canvas(Modifier.fillMaxWidth().height(70.dp).clip(RoundedCornerShape(14.dp)).background(Panel)) {
             val step = size.width / (levels.size + 1)
             levels.forEachIndexed { i, level ->
-                val h = size.height * (0.04f + 0.9f * level)
+                // Resting shape until you record
+                val shown = if (recording) level else 0.6f * abs(sin(i * 0.9f) * sin(i * 0.23f))
+                val h = size.height * (0.04f + 0.9f * shown)
                 val x = (i + 1) * step
-                drawLine(Color(0xFF8B14FF), Offset(x, (size.height - h) / 2),
-                    Offset(x, (size.height + h) / 2), 3.dp.toPx(), StrokeCap.Round)
+                drawLine(Accent, Offset(x, (size.height - h) / 2),
+                    Offset(x, (size.height + h) / 2), 2.dp.toPx(), StrokeCap.Round)
             }
         }
-        FilledIconButton(
-            onClick = {
-                if (recording || count > 0) stop()
-                else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                    PackageManager.PERMISSION_GRANTED) begin()
-                else permission.launch(Manifest.permission.RECORD_AUDIO)
-            },
-            modifier = Modifier.size(96.dp).border(4.dp, Color(0xFFC9B8F5), CircleShape)
-        ) {
-            Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic,
-                if (recording) "Stop" else "Record", Modifier.size(44.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            SideToggle("Auto-Tune", Icons.Default.GraphicEq, Modifier.weight(1f)) {
+                message = "Live tuning isn't built yet. Use Studio sound in My Recordings."
+            }
+            FilledIconButton(
+                onClick = {
+                    if (recording || count > 0) stop()
+                    else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                        PackageManager.PERMISSION_GRANTED) begin()
+                    else permission.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                modifier = Modifier.size(88.dp).border(4.dp, Soft, CircleShape)
+            ) {
+                Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic,
+                    if (recording) "Stop" else "Record", Modifier.size(42.dp))
+            }
+            SideToggle("Monitor", Icons.Default.Headphones, Modifier.weight(1f)) {
+                message = "Live monitoring isn't built yet."
+            }
         }
         val status = when {
             recording -> "%s %d:%02d".format(
                 if (paused) "Paused" else "Recording", millis / 60000, millis / 1000 % 60)
-            count > 0 -> "Starting in $count… tap to cancel"
-            else -> "Tap to record"
+            count > 0 -> "Starting in $count\u2026 tap to cancel"
+            else -> "Tap to Record"
         }
-        Text(status, color = Color.White)
+        Text(status, color = Color.White, fontSize = 13.sp)
         if (recording) OutlinedButton(onClick = { paused = !paused; audio.pause(paused) }) {
             Text(if (paused) "Resume" else "Pause")
+        }
+        if (message.isNotEmpty()) Text(message, color = Soft, fontSize = 12.sp)
+
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.AutoFixHigh, null, tint = Soft)
+                Text("  Voice Effects", Modifier.weight(1f), color = Color.White)
+                Text("See All >", color = Accent, fontSize = 12.sp,
+                    modifier = Modifier.clickable { go("My Recordings") })
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(
+                    "Auto-Tune" to Icons.Default.GraphicEq, "Reverb" to Icons.Default.ViewInAr,
+                    "Echo" to Icons.Default.Sensors, "EQ" to Icons.Default.Tune,
+                    "Compress" to Icons.Default.Equalizer, "Denoise" to Icons.Default.Grain
+                ).forEach { (name, icon) ->
+                    Tile(name, icon, name == "Auto-Tune", Modifier.weight(1f)) {
+                        message = if (name == "Echo") "Echo isn't built yet."
+                        else "$name is part of Studio sound in My Recordings."
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Tile(if (hasBeat) "Change Beat" else "Import Beat", Icons.Default.MusicNote, false, Modifier.weight(1f)) {
+                if (!recording) picker.launch(arrayOf("audio/*"))
+            }
+            Tile("Multi-Track", Icons.Default.Layers, false, Modifier.weight(1f)) {
+                message = "Multi-Track isn't built yet."
+            }
+            Tile("Save Project", Icons.Default.Save, false, Modifier.weight(1f)) {
+                message = "Takes save automatically in My Recordings."
+            }
+        }
+    } else if (page == "My Recordings") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("3-second count-in  ", color = Color.White)
+            Switch(countIn, { countIn = it })
         }
         if (hasBeat) {
             Text("Beat volume", color = Color.White)
             Slider(volume, { volume = it; audio.beatVolume(it) })
-        }
-        if (!recording) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("3-second count-in  ", color = Color.White)
-                Switch(countIn, { countIn = it })
-            }
-            if (takes.isNotEmpty()) {
-                Text("Playback voice", color = Color.White)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Deep" to 0.8f, "Normal" to 1f, "High" to 1.25f).forEach { (label, value) ->
-                        FilterChip(pitch == value, { pitch = value }, { Text(label) })
-                    }
-                }
-                if (hasBeat) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Play takes with beat  ", color = Color.White)
-                    Switch(withBeat, { withBeat = it })
-                }
-                TextButton(onClick = { audio.stopPlayback() }) { Text("Stop playback") }
+                Text("Play takes with beat  ", color = Color.White)
+                Switch(withBeat, { withBeat = it })
             }
         }
-        if (message.isNotEmpty()) Text(message, color = Color(0xFFFF8A8A))
-
-        OutlinedButton(enabled = !recording, onClick = { picker.launch(arrayOf("audio/*")) }) {
-            Icon(Icons.Default.MusicNote, null)
-            Text(if (hasBeat) "Change beat (wear headphones)" else "Import beat")
+        Text("Playback voice", color = Color.White)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Deep" to 0.8f, "Normal" to 1f, "High" to 1.25f).forEach { (label, value) ->
+                FilterChip(pitch == value, { pitch = value }, { Text(label) })
+            }
         }
-
+        TextButton(onClick = { audio.stopPlayback() }) { Text("Stop playback") }
+        if (message.isNotEmpty()) Text(message, color = Soft)
+        if (takes.isEmpty()) Text("No recordings yet.", color = Accent)
         takes.forEach { take ->
             key(take.path) {
                 TakeRow(take, !recording && count == 0,
@@ -289,5 +325,19 @@ fun RecorderPanel() {
                     report = { message = it })
             }
         }
+    } else {
+        Text("Premium is coming later.", color = Accent)
+    }
+}
+
+@Composable
+private fun SideToggle(label: String, icon: ImageVector, modifier: Modifier, tap: () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(Panel).clickable(onClick = tap).padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(18.dp), tint = Soft)
+            Text(" $label", color = Color.White, fontSize = 12.sp, maxLines = 1)
+        }
+        Switch(checked = false, onCheckedChange = { tap() })
     }
 }

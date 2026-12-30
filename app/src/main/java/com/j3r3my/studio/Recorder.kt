@@ -3,9 +3,11 @@ package com.j3r3my.studio
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.PlaybackParams
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import androidx.activity.ComponentActivity
@@ -27,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -44,12 +47,21 @@ private class Audio(private val context: Context) {
     private var player: MediaPlayer? = null
     private var file: File? = null
     private var beat: MediaPlayer? = null
+    // The same file the Studio tab uses
+    val beatFile = File(context.filesDir, "beat.track")
 
-    fun loadBeat(uri: Uri): Boolean {
+    fun loadBeat(): Boolean {
         beat?.release()
-        beat = try { MediaPlayer.create(context, uri) } catch (e: Exception) { null }
+        beat = if (!beatFile.exists()) null else
+            try { MediaPlayer.create(context, Uri.fromFile(beatFile)) } catch (e: Exception) { null }
         beat?.isLooping = true
         return beat != null
+    }
+
+    fun removeBeat() {
+        beat?.release()
+        beat = null
+        beatFile.delete()
     }
 
     fun takes(): List<File> = context.filesDir.listFiles { f -> f.extension == "m4a" }
@@ -139,6 +151,7 @@ private class Audio(private val context: Context) {
 @Composable
 fun RecorderPanel(page: String, go: (String) -> Unit) {
     val context = LocalContext.current
+    val view = LocalView.current
     val audio = remember { Audio(context.applicationContext) }
     var recording by remember { mutableStateOf(false) }
     var takes by remember { mutableStateOf(audio.takes()) }
@@ -151,7 +164,9 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
     var countIn by remember { mutableStateOf(true) }
     var withBeat by remember { mutableStateOf(true) }
     var pitch by remember { mutableStateOf(1f) }
-    var hasBeat by remember { mutableStateOf(false) }
+    var hasBeat by remember {
+        mutableStateOf(audio.loadBeat().also { audio.beatVolume(0.7f) })
+    }
     var autoTune by remember { mutableStateOf(true) }
     var reverbOn by remember { mutableStateOf(Dsp.reverb > 0f) }
     var echoOn by remember { mutableStateOf(Dsp.echo > 0f) }
@@ -159,6 +174,7 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
     var tuned by remember { mutableStateOf<File?>(null) }
     var version by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val beep = remember { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }.getOrNull() }
 
     fun tune(take: File) {
         val out = File(take.parentFile, "${take.nameWithoutExtension}.wav")
@@ -207,10 +223,19 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            hasBeat = audio.loadBeat(uri)
-            audio.beatVolume(volume)
-            message = if (hasBeat) "Beat loaded. Wear headphones." else "Couldn't open that audio file."
+        if (uri != null) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)!!.use { input ->
+                        audio.beatFile.outputStream().use { input.copyTo(it) }
+                    }
+                }
+                hasBeat = audio.loadBeat()
+                audio.beatVolume(volume)
+                message = if (hasBeat) "Beat loaded. Wear headphones." else "Couldn't open that audio file."
+            } catch (e: Exception) {
+                message = "Couldn't import that beat."
+            }
         }
     }
 
@@ -223,10 +248,16 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
     }
     LaunchedEffect(count) {
         if (count > 0) {
+            beep?.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
             delay(1000)
             if (count == 1) start()
             count--
         }
+    }
+    // Keep the screen on during a take
+    DisposableEffect(recording) {
+        view.keepScreenOn = recording
+        onDispose { view.keepScreenOn = false }
     }
     DisposableEffect(Unit) {
         val lifecycle = (context as ComponentActivity).lifecycle
@@ -240,6 +271,7 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
         onDispose {
             lifecycle.removeObserver(observer)
             audio.release()
+            beep?.release()
         }
     }
 
@@ -331,12 +363,17 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
                 if (!recording) picker.launch(arrayOf("audio/*"))
             }
             Tile("Multi-Track", Icons.Default.Layers, false, Modifier.weight(1f)) {
-                message = "Multi-Track isn't built yet."
+                go("Studio")
             }
             Tile("Save Project", Icons.Default.Save, false, Modifier.weight(1f)) {
                 message = "Takes save automatically in My Recordings."
             }
         }
+        if (hasBeat && !recording && count == 0) TextButton(onClick = {
+            audio.removeBeat()
+            hasBeat = false
+            message = "Beat removed."
+        }) { Text("Remove beat") }
     } else if (page == "My Recordings") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("3-second count-in  ", color = Color.White)

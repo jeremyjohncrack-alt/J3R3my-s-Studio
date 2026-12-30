@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -66,8 +67,16 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun Header() {
+    val context = LocalContext.current
+    var dialog by remember { mutableStateOf("") }
+    var used by remember { mutableStateOf(0L) }
+    fun measure() {
+        used = context.filesDir.walk().filter { it.isFile }.sumOf { it.length() } / 1_000_000
+    }
     Box(Modifier.fillMaxWidth()) {
-        Icon(Icons.Default.Menu, null, Modifier.align(Alignment.CenterStart).size(30.dp), tint = Soft)
+        IconButton(onClick = { dialog = "tips" }, modifier = Modifier.align(Alignment.CenterStart)) {
+            Icon(Icons.Default.Menu, "Help", Modifier.size(30.dp), tint = Soft)
+        }
         Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
             Canvas(Modifier.size(42.dp, 22.dp)) {
                 val w = size.width
@@ -88,8 +97,42 @@ fun Header() {
                 fontWeight = FontWeight.Black, fontStyle = FontStyle.Italic)
             Text("Studio", color = Accent, fontSize = 30.sp, fontFamily = FontFamily.Cursive)
         }
-        Icon(Icons.Default.Settings, null, Modifier.align(Alignment.CenterEnd).size(30.dp), tint = Soft)
+        IconButton(onClick = { measure(); dialog = "settings" },
+            modifier = Modifier.align(Alignment.CenterEnd)) {
+            Icon(Icons.Default.Settings, "Settings", Modifier.size(30.dp), tint = Soft)
+        }
     }
+    if (dialog == "tips") AlertDialog(
+        onDismissRequest = { dialog = "" },
+        title = { Text("How to get a clean vocal") },
+        text = {
+            Text(
+                "1. Record in a quiet room with soft things around you.\n" +
+                    "2. Wear wired headphones.\n" +
+                    "3. Stay silent for 2 seconds at the start, so noise can be removed.\n" +
+                    "4. Keep the mic a hand's width away.\n" +
+                    "5. Set your song key in Studio, then cut and fade last."
+            )
+        },
+        confirmButton = { TextButton(onClick = { dialog = "" }) { Text("Got it") } }
+    )
+    if (dialog == "settings") AlertDialog(
+        onDismissRequest = { dialog = "" },
+        title = { Text("Settings") },
+        text = {
+            Text("Recordings and projects use about $used MB.\n\n" +
+                "Clearing edit history frees space. You won't be able to undo earlier edits.")
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                context.filesDir.listFiles()
+                    ?.filter { it.extension in listOf("undo", "redo", "tmp") }
+                    ?.forEach { it.delete() }
+                measure()
+            }) { Text("Clear edit history") }
+        },
+        dismissButton = { TextButton(onClick = { dialog = "" }) { Text("Close") } }
+    )
 }
 
 // Studio scene: speakers, ceiling lights, glowing ring and condenser mic

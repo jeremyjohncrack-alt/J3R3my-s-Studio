@@ -58,7 +58,7 @@ fun makeStudioVersion(take: File, out: File) {
         codec.release()
         extractor.release()
     }
-    writeWav(out, Dsp.process(samples.copyOf(count), sr), sr)
+    writeWav(out, Dsp.process(Denoise.clean(samples.copyOf(count)), sr), sr)
 }
 
 private fun writeWav(file: File, x: FloatArray, sr: Int) {

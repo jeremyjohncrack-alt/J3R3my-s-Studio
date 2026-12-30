@@ -103,6 +103,7 @@ fun Projects(take: File?, enabled: Boolean, opened: () -> Unit) {
         }
     }
     if (message.isNotEmpty()) Text(message, color = Soft)
+    Compress()
 
     if (naming && take != null) AlertDialog(
         onDismissRequest = { naming = false },

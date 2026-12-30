@@ -175,7 +175,30 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
     var version by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val beep = remember { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }.getOrNull() }
+    val monitor = remember { Monitor(context.applicationContext) }
+    var monitoring by remember { mutableStateOf(false) }
 
+    fun toggleMonitor() {
+        if (monitoring) {
+            monitor.stop()
+            monitoring = false
+            message = ""
+        } else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED) {
+            message = "Tap record once to allow the microphone first."
+        } else if (!monitor.headphones()) {
+            message = "Plug in headphones to use Monitor."
+        } else {
+            monitoring = monitor.start {
+                view.post {
+                    monitoring = false
+                    message = "Monitor turned off."
+                }
+            }
+            message = if (monitoring) "Monitor on. Wired headphones have the least delay."
+            else "This phone couldn't start Monitor."
+        }
+    }
     fun tune(take: File) {
         val out = File(take.parentFile, "${take.nameWithoutExtension}.wav")
         tuning = true
@@ -265,11 +288,14 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
             if (event == Lifecycle.Event.ON_STOP) {
                 stop()
                 audio.stopPlayback()
+                monitor.stop()
+                monitoring = false
             }
         }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
+            monitor.stop()
             audio.release()
             beep?.release()
         }
@@ -307,8 +333,8 @@ fun RecorderPanel(page: String, go: (String) -> Unit) {
                 Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic,
                     if (recording) "Stop" else "Record", Modifier.size(42.dp))
             }
-            SideToggle("Monitor", Icons.Default.Headphones, false, Modifier.weight(1f)) {
-                message = "Live monitoring isn't built yet."
+            SideToggle("Monitor", Icons.Default.Headphones, monitoring, Modifier.weight(1f)) {
+                toggleMonitor()
             }
         }
         val status = when {

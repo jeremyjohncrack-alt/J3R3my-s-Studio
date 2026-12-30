@@ -47,11 +47,15 @@ private fun EditorContent(reload: () -> Unit) {
 
     // Each take remembers its own settings
     val saved = remember(current.path) { prefs.getString(current.name, null)?.split(",") }
-    var strength by remember(current.path) { mutableStateOf(saved?.get(0)?.toFloat() ?: 1f) }
+    fun number(i: Int, fallback: Float) = saved?.getOrNull(i)?.toFloat() ?: fallback
+    var strength by remember(current.path) { mutableStateOf(number(0, 1f)) }
     var key by remember(current.path) { mutableStateOf(saved?.get(1)?.toInt() ?: -1) }
     var minor by remember(current.path) { mutableStateOf(saved?.get(2)?.toBoolean() ?: false) }
-    var reverb by remember(current.path) { mutableStateOf(saved?.get(3)?.toFloat() ?: 0.05f) }
-    var echo by remember(current.path) { mutableStateOf(saved?.get(4)?.toFloat() ?: 0f) }
+    var reverb by remember(current.path) { mutableStateOf(number(3, 0.05f)) }
+    var echo by remember(current.path) { mutableStateOf(number(4, 0f)) }
+    var bass by remember(current.path) { mutableStateOf(number(5, 0f)) }
+    var treble by remember(current.path) { mutableStateOf(number(6, 0.35f)) }
+    var compression by remember(current.path) { mutableStateOf(number(7, 0.66f)) }
     var changes by remember(current.path) { mutableStateOf(0) }
     var useTuned by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
@@ -75,8 +79,12 @@ private fun EditorContent(reload: () -> Unit) {
                     Dsp.minor = minor
                     Dsp.reverb = reverb
                     Dsp.echo = echo
+                    Dsp.bass = bass
+                    Dsp.treble = treble
+                    Dsp.compression = compression
                     makeStudioVersion(current, edited)
-                    prefs.edit().putString(current.name, "$strength,$key,$minor,$reverb,$echo").apply()
+                    prefs.edit().putString(current.name,
+                        "$strength,$key,$minor,$reverb,$echo,$bass,$treble,$compression").apply()
                 }
             }
             useTuned = true
@@ -134,6 +142,12 @@ private fun EditorContent(reload: () -> Unit) {
         FilterChip(!minor, { minor = false; changes++ }, { Text("Major") })
         FilterChip(minor, { minor = true; changes++ }, { Text("Minor") })
     }
+    Text("Bass", color = Color.White)
+    Slider(bass, { bass = it; changes++ }, valueRange = -0.6f..0.8f)
+    Text("Treble", color = Color.White)
+    Slider(treble, { treble = it; changes++ })
+    Text("Compression", color = Color.White)
+    Slider(compression, { compression = it; changes++ }, valueRange = 0f..0.85f)
     Text("Reverb", color = Color.White)
     Slider(reverb, { reverb = it; changes++ }, valueRange = 0f..0.15f)
     Text("Echo", color = Color.White)

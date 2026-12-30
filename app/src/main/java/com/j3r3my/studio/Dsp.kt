@@ -9,6 +9,9 @@ object Dsp {
     var minor = false
     var reverb = 0.05f
     var echo = 0f
+    var bass = 0f // EQ, lows
+    var treble = 0.35f // EQ, highs
+    var compression = 0.66f
 
     fun process(input: FloatArray, sr: Int): FloatArray {
         val x = input.copyOf()
@@ -138,25 +141,28 @@ object Dsp {
         return out
     }
 
-    // Compression, brightness, echo, reverb, then level
+    // Compression, EQ, echo, reverb, then level
     private fun polish(x: FloatArray, sr: Int) {
         val attack = exp(-1.0 / (0.005 * sr)).toFloat()
         val release = exp(-1.0 / (0.12 * sr)).toFloat()
         var peak = 0.0001f
         for (v in x) peak = max(peak, abs(v))
         val air = exp(-2.0 * PI * 3500 / sr).toFloat()
+        val warm = exp(-2.0 * PI * 200 / sr).toFloat()
         val combs = intArrayOf(1557, 1617, 1491).map { FloatArray(it * sr / 44100) }
         val delay = FloatArray(sr * 28 / 100)
         var env = 0f
         var low = 0f
+        var lows = 0f
         var top = 0.0001f
         for (i in x.indices) {
             var v = x[i] / peak
             val c = if (abs(v) > env) attack else release
             env = abs(v) + c * (env - abs(v))
-            if (env > 0.2f) v *= (0.2f / env).pow(0.66f)
+            if (env > 0.2f) v *= (0.2f / env).pow(compression)
             low = v + air * (low - v)
-            v += (v - low) * 0.35f
+            lows = v + warm * (lows - v)
+            v += (v - low) * treble + lows * bass
             val d = i % delay.size
             val repeated = delay[d]
             delay[d] = v + repeated * 0.35f

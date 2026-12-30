@@ -1,5 +1,6 @@
 package com.j3r3my.studio
 
+import android.content.Context
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -11,47 +12,86 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+// Only one vocal is processed at a time
+private val processing = Mutex()
 
 @Composable
 fun Editor() {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("takes", Context.MODE_PRIVATE) }
     val takes = remember {
         context.filesDir.listFiles { f -> f.extension == "m4a" }
             ?.sortedByDescending { it.lastModified() } ?: emptyList()
     }
     var take by remember { mutableStateOf(takes.firstOrNull()) }
-    var strength by remember { mutableStateOf(Dsp.strength) }
-    var key by remember { mutableStateOf(Dsp.key) }
-    var minor by remember { mutableStateOf(Dsp.minor) }
-    var reverb by remember { mutableStateOf(Dsp.reverb) }
-    var echo by remember { mutableStateOf(Dsp.echo) }
-    var useTuned by remember { mutableStateOf(true) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-
     val current = take
     if (current == null) {
         Text("Record something on Home, then edit it here.", color = Color.White)
         return
     }
 
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        takes.forEachIndexed { i, file ->
-            val label = if (file.name.startsWith("take_")) "Take ${takes.size - i}" else file.nameWithoutExtension
-            FilterChip(file == current, { take = file; message = "" }, { Text(label) }, enabled = !busy)
+    // Each take remembers its own settings
+    val saved = remember(current.path) { prefs.getString(current.name, null)?.split(",") }
+    var strength by remember(current.path) { mutableStateOf(saved?.get(0)?.toFloat() ?: 1f) }
+    var key by remember(current.path) { mutableStateOf(saved?.get(1)?.toInt() ?: -1) }
+    var minor by remember(current.path) { mutableStateOf(saved?.get(2)?.toBoolean() ?: false) }
+    var reverb by remember(current.path) { mutableStateOf(saved?.get(3)?.toFloat() ?: 0.05f) }
+    var echo by remember(current.path) { mutableStateOf(saved?.get(4)?.toFloat() ?: 0f) }
+    var changes by remember(current.path) { mutableStateOf(0) }
+    var useTuned by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var version by remember { mutableStateOf(0) }
+    var message by remember { mutableStateOf("") }
+    val edited = File(current.parentFile, "${current.nameWithoutExtension}.wav")
+
+    // Apply a moment after the last change, so dragging a slider processes once
+    LaunchedEffect(current.path, changes) {
+        if (changes == 0) return@LaunchedEffect
+        delay(700)
+        message = ""
+        busy = true
+        try {
+            processing.withLock {
+                withContext(Dispatchers.Default) {
+                    // Keep the previous version for "Undo last edit"
+                    if (edited.exists()) edited.copyTo(File(edited.path + ".undo"), overwrite = true)
+                    Dsp.strength = strength
+                    Dsp.key = key
+                    Dsp.minor = minor
+                    Dsp.reverb = reverb
+                    Dsp.echo = echo
+                    makeStudioVersion(current, edited)
+                    prefs.edit().putString(current.name, "$strength,$key,$minor,$reverb,$echo").apply()
+                }
+            }
+            useTuned = true
+            version++
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            message = "Couldn't process that take. Try a shorter one."
+        } finally {
+            busy = false
         }
     }
 
-    val edited = File(current.parentFile, "${current.nameWithoutExtension}.wav")
-    if (busy) {
-        Text("Processing your vocal\u2026", color = Soft)
-    } else {
-        key(current.path) { Tracks(if (useTuned && edited.exists()) edited else current) }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        takes.forEachIndexed { i, file ->
+            val label = if (file.name.startsWith("take_")) "Take ${takes.size - i}" else file.nameWithoutExtension
+            FilterChip(file == current, { take = file; message = "" }, { Text(label) })
+        }
     }
+
+    key(current.path, version) { Tracks(if (useTuned && edited.exists()) edited else current) }
+    Text(if (busy) "Applying your changes\u2026" else "Changes apply automatically.", color = Soft)
+    if (message.isNotEmpty()) Text(message, color = Soft)
     if (edited.exists()) Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Use tuned vocal  ", color = Color.White)
         Switch(useTuned, { useTuned = it })
@@ -67,45 +107,26 @@ fun Editor() {
                 strength = preset.first
                 reverb = preset.second
                 echo = preset.third
+                changes++
             }, { Text(name) })
         }
     }
 
     Text("Auto-Tune strength: ${(strength * 100).toInt()}%", color = Color.White)
-    Slider(strength, { strength = it })
+    Slider(strength, { strength = it; changes++ })
     Text("Song key", color = Color.White)
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("Any", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
             .forEachIndexed { i, name ->
-                FilterChip(key == i - 1, { key = i - 1 }, { Text(name) })
+                FilterChip(key == i - 1, { key = i - 1; changes++ }, { Text(name) })
             }
     }
     if (key >= 0) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(!minor, { minor = false }, { Text("Major") })
-        FilterChip(minor, { minor = true }, { Text("Minor") })
+        FilterChip(!minor, { minor = false; changes++ }, { Text("Major") })
+        FilterChip(minor, { minor = true; changes++ }, { Text("Minor") })
     }
     Text("Reverb", color = Color.White)
-    Slider(reverb, { reverb = it }, valueRange = 0f..0.15f)
+    Slider(reverb, { reverb = it; changes++ }, valueRange = 0f..0.15f)
     Text("Echo", color = Color.White)
-    Slider(echo, { echo = it }, valueRange = 0f..0.5f)
-
-    Button(enabled = !busy, onClick = {
-        busy = true
-        message = ""
-        Dsp.strength = strength
-        Dsp.key = key
-        Dsp.minor = minor
-        Dsp.reverb = reverb
-        Dsp.echo = echo
-        scope.launch {
-            try {
-                withContext(Dispatchers.Default) { makeStudioVersion(current, edited) }
-                useTuned = true
-            } catch (e: Throwable) {
-                message = "Couldn't process that take. Try a shorter one."
-            }
-            busy = false
-        }
-    }) { Text("Apply to vocal") }
-    if (message.isNotEmpty()) Text(message, color = Soft)
+    Slider(echo, { echo = it; changes++ }, valueRange = 0f..0.5f)
 }
